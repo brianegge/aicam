@@ -176,11 +176,11 @@ def crop_sharpness(grey):
     one accepted by eye -- 42% of those over 60,000 px passed the 120 training
     bar, against 100% under 6,000. The recogniser sees them at about this
     size, so a big crop is shrunk to it first. A small one is not enlarged:
-    upscaling adds no detail and would fail Kyle's sharp 64x86 crop, the one
+    upscaling adds no detail and would fail the sharp 64x86 crop (2026-10-10), the one
     these thresholds were set against. Shrinking only, the library passes
     95% of big crops and 100% of small ones, and the Train tab's trainable
     share moves 45% -> 50% (2026-11-19, 123 library and 194 Train crops).
-    Sara's 231x242 face at 16:30 that day read 107 at full size and 377 here.
+    A 231x242 face at 16:30 that day read 107 at full size and 377 here.
     """
     h, w = grey.shape[:2]
     short = min(h, w)
@@ -218,9 +218,9 @@ def likely_name(attempts):
     of, best score), when no other name was given; else None.
 
     The picture leads with the crop best to look at, which need not be one
-    Frigate could name. At 16:30 on 2026-11-19 it guessed Sara on four of six
+    Frigate could name. At 16:30 on 2026-11-19 it guessed one family member on four of six
     garage crops (0.87-0.91) and "unknown" on the sharpest, and the
-    notification said "Unknown face" over six pictures of Sara. Every attempt
+    notification said "Unknown face" over six pictures of that person. Every attempt
     counts here, fit or not: a crop too soft to train on still tells us who
     Frigate thought it was.
     """

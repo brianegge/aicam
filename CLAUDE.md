@@ -418,6 +418,24 @@ enabled = true
 Grep `confirmed by MegaDetector` for what it let through and `MegaDetector
 sees` for what fell short.
 
+## Naming people from Frigate's face recognition (`frigate_faces.py`)
+
+aicam detects people but does not know who they are; Frigate's face
+recognition does, on the cameras it is enabled for, and stamps the event's
+`sub_label`. Before a person alert goes out, aicam asks Frigate for named
+person events on the same camera in the last two minutes and, matching as
+`frigate_lpr` does (one person and one name is that person; otherwise by box
+overlap, and nothing when it is ambiguous), says "<name> near deck (person
+85%)". Names are Frigate's, never guessed here.
+
+```
+[faces]
+enabled = true
+away-entity = person.xxx     # only while this HA entity is not home; empty = always
+```
+
+Grep `Frigate recognised` for what it named.
+
 ## Logs
 ```bash
 # View aicam logs

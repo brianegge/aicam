@@ -17,6 +17,7 @@ import autolabel
 import confirm
 import mdconfirm
 import frigate_events
+import frigate_faces
 import frigate_lpr
 import verify
 from alpr import ALPR_STATE_KEYS, wants_alpr
@@ -844,7 +845,19 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
         # Say when the second opinion could not be had. A gate that fails open
         # silently reads exactly like a gate that passed the detection.
         unverified = verify.unverified_note(alert_predictions)
-        message = where(cam, seen) + unverified
+        # Who it is, when Frigate's face recognition has named them on this
+        # camera -- see frigate_faces. "person 85%" stays as the detail.
+        names = []
+        people = [p for p in shown if p["tagName"] == "person"]
+        if people and new_objects & {"person"} and "frigate" in config:
+            try:
+                names = frigate_faces.name_people(cam, people, config, ha)
+            except Exception:
+                logger.exception("face lookup for %s failed", cam.name)
+        if names:
+            message = "%s (%s)%s" % (where(cam, " and ".join(names)), seen, unverified)
+        else:
+            message = where(cam, seen) + unverified
         if cam.age > 2 or "once" in config["detector"]:
             notify_start = timer()
             priority = notify(cam, message, im_pil, alert_predictions, config, ha, model_name=model_name, original_image=image)

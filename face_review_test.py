@@ -424,3 +424,71 @@ def test_a_big_soft_looking_face_can_train(tmp_path):
     rev, http = _visit(tmp_path, {B1: buf.tobytes()})
     rev.poll_once()
     assert "notrain" not in parse_qs(urlparse(http.pushes[0]["url"]).query)
+
+
+# --- quiet cameras while the household is home ---------------------------------
+
+class HomeHTTP(FakeHTTP):
+    """FakeHTTP plus a camera for the event and a Home Assistant state."""
+
+    def __init__(self, train, images, camera="garage", state="home", ha_up=True):
+        FakeHTTP.__init__(self, train, images)
+        self.camera, self.state, self.ha_up = camera, state, ha_up
+        self.ha_asked = []
+
+    def get(self, url, timeout=None, headers=None):
+        if "/api/states/" in url:
+            self.ha_asked.append(url.rsplit("/", 1)[1])
+            if not self.ha_up:
+                raise fr.requests.ConnectionError("down")
+            return Resp(body={"state": self.state})
+        if "/api/events/" in url:
+            return Resp(body={"camera": self.camera})
+        return FakeHTTP.get(self, url, timeout=timeout)
+
+
+def quiet_reviewer(tmp_path, http):
+    c = ConfigParser()
+    c["detector"] = {"save-path": str(tmp_path)}
+    c["pushover"] = {"token": "t", "user": "u"}
+    c["homeassistant"] = {"token": "ha-token", "api": "http://ha.example/api/"}
+    c["face-review"] = {"page-url": "https://ha.example/local/face-review.html",
+                        "quiet-cameras": "garage", "quiet-when-home": "group.household"}
+    rev = fr.FaceReview(fr.FaceReviewConfig(c), session=http)
+    rev.poll_once()          # first run: backlog
+    return rev
+
+
+def test_the_garage_is_quiet_while_the_household_is_home(tmp_path):
+    """2026-12-01 21:47: "<name> at garage" for a resident coming home."""
+    http = HomeHTTP([], {B1: webp(140, 160)}, camera="garage", state="home")
+    rev = quiet_reviewer(tmp_path, http)
+    http.train.append(B1)
+    assert rev.poll_once() == 0
+    assert http.pushes == []
+    assert http.ha_asked == ["group.household"]
+    # Marked handled, so it is not sent once everyone has gone out either.
+    http.state = "not_home"
+    assert rev.poll_once() == 0
+
+
+def test_the_garage_still_sends_when_nobody_is_home(tmp_path):
+    http = HomeHTTP([], {B1: webp(140, 160)}, camera="garage", state="not_home")
+    rev = quiet_reviewer(tmp_path, http)
+    http.train.append(B1)
+    assert rev.poll_once() == 1
+
+
+def test_other_cameras_are_not_quietened(tmp_path):
+    http = HomeHTTP([], {B1: webp(140, 160)}, camera="front_entry", state="home")
+    rev = quiet_reviewer(tmp_path, http)
+    http.train.append(B1)
+    assert rev.poll_once() == 1
+    assert http.ha_asked == []
+
+
+def test_an_unreachable_home_assistant_sends_as_usual(tmp_path):
+    http = HomeHTTP([], {B1: webp(140, 160)}, camera="garage", ha_up=False)
+    rev = quiet_reviewer(tmp_path, http)
+    http.train.append(B1)
+    assert rev.poll_once() == 1

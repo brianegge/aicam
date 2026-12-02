@@ -86,6 +86,17 @@ class FaceReviewConfig(object):
         # A burst (a party, a delivery crew) should not become forty
         # notifications at once; the rest wait for the next poll.
         self.max_per_poll = section.getint("max-per-poll", 5)
+        # Cameras whose faces are not worth a notification while the household
+        # is home: the garage sees the people who live here coming and going
+        # all day, and "<name> at garage" for each of them is noise. A Home
+        # Assistant entity (a person, or a group of them) decides "home";
+        # unreadable means send, as before this existed.
+        self.quiet_cameras = set(c.strip() for c in section.get("quiet-cameras", "").split(",")
+                                 if c.strip())
+        self.quiet_when_home = section.get("quiet-when-home", "").strip()
+        ha = config["homeassistant"] if config.has_section("homeassistant") else {}
+        self.ha_api = ha.get("api", "http://homeassistant.home:8123/api/")
+        self.ha_token = ha.get("token")
         self.priority = section.getint("priority", 0)
         self.sound = section.get("sound", "none")
         save_path = config["detector"]["save-path"]
@@ -334,6 +345,22 @@ class FaceReview(object):
         img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
         return img
 
+    def quiet_here(self, camera):
+        """True if this camera's faces are held back right now."""
+        if not camera or camera not in self.cfg.quiet_cameras or not self.cfg.quiet_when_home:
+            return False
+        if not self.cfg.ha_token:
+            return False
+        try:
+            r = self.http.get(self.cfg.ha_api.rstrip("/") + "/states/" + self.cfg.quiet_when_home,
+                              headers={"Authorization": "Bearer " + self.cfg.ha_token},
+                              timeout=10)
+            return r.ok and r.json().get("state") == "home"
+        except (requests.RequestException, ValueError):
+            logger.warning("face review: could not read %s; sending as usual",
+                           self.cfg.quiet_when_home)
+            return False
+
     def camera_of(self, event_id):
         try:
             r = self.http.get("%s/api/events/%s" % (self.cfg.frigate_url, event_id), timeout=10)
@@ -419,12 +446,17 @@ class FaceReview(object):
                 continue
             if camera is None:
                 camera = self.camera_of(event_id) or ""
+            if self.quiet_here(camera):
+                logger.info("face review: not sending %s from %s, %s is home",
+                            best["file"], camera, self.cfg.quiet_when_home)
+                statuses.append("quiet")
+                continue
             trainable = face_quality(best_img)[1] >= self.cfg.train_min_sharpness
             self.send(best, self._picture(best, judged, trainable), camera or None,
                       names, shown=min(len(judged), self.cfg.max_tiles),
                       trainable=trainable, likely=likely_name(group))
             statuses.append("sent")
-        for status in ("sent", "unfit", "no pushover", "too small"):
+        for status in ("sent", "quiet", "unfit", "no pushover", "too small"):
             if status in statuses:
                 return status
         return "unfit"

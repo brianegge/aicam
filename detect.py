@@ -567,6 +567,10 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
                     p["tagName"] = "person_road"
                 if p["tagName"] == "vehicle":
                     p["tagName"] = "vehicle_road"
+    if getattr(cam, "ignore_zone", None):
+        for p in predictions:
+            if "ignore" not in p and cam.in_ignore_zone(p["center"]["x"], p["center"]["y"]):
+                p["ignore"] = "in ignore zone"
     if cam.name in ["front entry"]:
         for p in filter(lambda p: p["tagName"] == "package", predictions):
             if p["center"]["x"] < 0.178125:

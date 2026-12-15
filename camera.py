@@ -205,6 +205,29 @@ class Camera:
             self.road_line = [tuple(float(v) for v in p.split(":")) for p in road_line_raw.split(",")]
         else:
             self.road_line = None
+        # A polygon, "x:y,x:y,...", normalised to the frame. Anything centred
+        # inside it is ignored, whatever it is: the front lawn camera looks
+        # along the house, and its right edge is a window -- people inside,
+        # and reflections in the glass, were alerting as people on the lawn
+        # (2026-12-15 16:12, person 78%).
+        zone_raw = config.get("ignore_zone", None)
+        self.ignore_zone = ([tuple(float(v) for v in pt.split(":")) for pt in zone_raw.split(",")]
+                            if zone_raw else None)
+
+    def in_ignore_zone(self, x, y):
+        """Ray casting: True if (x, y) lies inside ignore_zone."""
+        zone = self.ignore_zone
+        if not zone or len(zone) < 3:
+            return False
+        inside = False
+        j = len(zone) - 1
+        for i in range(len(zone)):
+            xi, yi = zone[i]
+            xj, yj = zone[j]
+            if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                inside = not inside
+            j = i
+        return inside
 
     def _default_blueiris_name(self):
         """Derive Blue Iris short name from the camera URI hostname."""

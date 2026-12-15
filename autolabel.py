@@ -55,10 +55,10 @@ logger = logging.getLogger(__name__)
 # teaching -- meant matching free text that whoever wrote the exclusion chose:
 # "pale stone at the lawn edge", "small stake or marker in the lawn", "bare
 # shrub branch tip". No keyword set anticipates those, and a miss fails
-# silently by never uploading. These three are set literally by detect.py and
+# silently by never uploading. These are set literally by detect.py (ignore_zone included) and
 # are the complete set of position-based suppressions, so they are matched
 # exactly; an exclusion comment mentioning a road in passing still counts.
-NOT_ABOUT_THE_PIXELS = ("road", "neighbor", "neighbour", "in grass")
+NOT_ABOUT_THE_PIXELS = ("road", "neighbor", "neighbour", "in grass", "in ignore zone")
 
 
 def _state_path(config):

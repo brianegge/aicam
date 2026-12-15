@@ -268,3 +268,8 @@ class TestBuildVoc:
             "x", 3840, 2160, [("cat", 0.1, 0.1, 0.1, 0.1), ("deer", 0.5, 0.5, 0.2, 0.2)])
         root = ET.fromstring(doc)
         assert [o.find("name").text for o in root.findall("object")] == ["cat", "deer"]
+
+
+def test_a_detection_in_an_ignore_zone_is_not_a_statement_about_the_pixels():
+    """A person behind the window is a person; the frame is no negative."""
+    assert not autolabel.is_negative([pred("person", "in ignore zone")])

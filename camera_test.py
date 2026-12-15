@@ -545,3 +545,22 @@ def test_the_detectors_own_threshold_key_is_not_a_class():
     `threshold-` with nothing after it is a typo, not a class named ""."""
     cam = _make_camera(**{"threshold-": "0.60", "threshold-person": "0.40"})
     assert cam.thresholds == {"person": 0.40}
+
+
+FRONT_LAWN_WINDOW = "0.905:0.40,0.965:0.20,1.0:0.20,1.0:1.0,0.71:1.0,0.80:0.80,0.865:0.60"
+
+
+def test_the_window_on_the_front_lawn_camera_is_an_ignore_zone():
+    """2026-12-15 16:12: someone inside the house, seen through the window at
+    the right edge of the front lawn camera, alerted as person 78%."""
+    cam = _make_camera(ignore_zone=FRONT_LAWN_WINDOW)
+    assert cam.in_ignore_zone(0.953, 0.804)        # the 16:12 box centre
+    assert not cam.in_ignore_zone(0.80, 0.50)      # the front walk by the house
+    assert not cam.in_ignore_zone(0.40, 0.60)      # the lawn
+    assert not cam.in_ignore_zone(0.99, 0.10)      # above the window
+
+
+def test_no_ignore_zone_ignores_nothing():
+    cam = _make_camera()
+    assert cam.ignore_zone is None
+    assert not cam.in_ignore_zone(0.95, 0.8)

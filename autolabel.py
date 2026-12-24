@@ -26,6 +26,11 @@ The full frame is uploaded, never the crop verify.py sent to the model. The
 detector sees whole frames stretched to 608x608, so a crop is a different
 distribution and training on it would teach the wrong scale.
 
+Exclusions written by a phone tap do not count. Those are provisional: one
+frame, no archive audit, and they can sit where people walk. Only the audited
+ones in excludes/ and a "nothing" from verify.py say anything about a later
+frame.
+
 Why it is rate limited
 ----------------------
 The peach tree rock alone produced 96 detections across three days. Uploading
@@ -89,6 +94,12 @@ def _trainable(reason):
     return reason.strip().lower() not in NOT_ABOUT_THE_PIXELS
 
 
+def _verified_as_something(reason):
+    """True when verify.py suppressed this by naming what is in the box."""
+    reason = (reason or "").strip().lower()
+    return reason.startswith("verified:") and reason != "verified: nothing"
+
+
 def is_negative(predictions):
     """True if every detection was suppressed and at least one is trainable.
 
@@ -99,6 +110,17 @@ def is_negative(predictions):
     if not predictions:
         return False
     if any("ignore" not in p for p in predictions):
+        return False
+    # A phone tap says one frame was wrong, not that nothing real is ever at
+    # that spot, and the tap has already uploaded that frame. One on the
+    # driveway steps (2026-10-22, a railing under coloured light) went on to
+    # file 11 frames of real people as background by 2026-12-23.
+    if any(p.get("provisional") for p in predictions):
+        return False
+    # "verified: dog" suppresses an alert that said person; the dog is real.
+    # Only "nothing" says the box is empty. "other" is not that either: three
+    # of them were two dogs and a bobcat.
+    if any(_verified_as_something(p["ignore"]) for p in predictions):
         return False
     return any(_trainable(p.get("ignore")) for p in predictions)
 

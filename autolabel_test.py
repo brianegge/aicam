@@ -75,6 +75,20 @@ def test_an_exclusion_counts_as_trainable():
     assert autolabel.is_negative([pred("rabbit", "static iou 0.91")])
 
 
+def test_a_tap_made_exclusion_is_not_a_statement_about_later_frames():
+    """A real person on the driveway steps matched one and was filed as empty."""
+    p = dict(pred("person", "flagged false from a phone 2026-10-22"), provisional=True)
+    assert not autolabel.is_negative([p])
+    assert not autolabel.is_negative([p, pred("rabbit", "mulch bed rock")])
+
+
+def test_a_verdict_that_names_an_animal_is_not_a_negative():
+    """'verified: dog' means the person was a dog, not that the frame is empty."""
+    for verdict in ("dog", "cat", "squirrel", "other"):
+        assert not autolabel.is_negative([pred("person", "verified: " + verdict)]), verdict
+    assert not autolabel.is_negative([pred(), pred("person", "verified: dog")])
+
+
 # --- uploading ---------------------------------------------------------------
 
 @pytest.fixture

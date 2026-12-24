@@ -581,12 +581,16 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
                 iou = bb_intersection_over_union(e, p["boundingBox"])
                 if iou > 0.5:
                     p["ignore"] = e.get("comment", "static")
+                    if e.get("provisional"):
+                        p["provisional"] = True
                     break
         if p["tagName"] in cam.excludes:
             for i, e in enumerate(cam.excludes[p["tagName"]]):
                 iou = bb_intersection_over_union(e, p["boundingBox"])
                 if iou > 0.5:
                     p["ignore"] = e.get("comment", "static iou {}".format(iou))
+                    if e.get("provisional"):
+                        p["provisional"] = True
                     break
 
     publish_vehicles(cam, predictions)

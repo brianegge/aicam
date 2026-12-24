@@ -117,6 +117,10 @@ def load_dir(path, models=None, labels_by_model=None):
             logger.warning("skipping exclusion %s: %s", os.path.basename(fn), e)
             continue
         box["comment"] = doc.get("comment") or os.path.basename(fn)
+        if doc.get("provisional"):
+            # Carried to the prediction so autolabel.py can tell a phone tap
+            # from audited geometry.
+            box["provisional"] = True
         found.setdefault(camera, {}).setdefault(label, []).append(box)
     return found
 

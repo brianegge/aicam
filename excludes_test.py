@@ -114,6 +114,19 @@ def test_a_provisional_exclusion_applies_while_its_models_are_running(tmp_path):
     assert got["peach tree"]["rabbit"][0]["left"] == 0.1
 
 
+def test_only_a_tap_made_exclusion_is_marked_provisional(tmp_path):
+    """autolabel.py must not treat what it mutes as background."""
+    write(tmp_path, "peach_tree-rabbit-11-22.yaml", PROVISIONAL)
+    write(tmp_path, "shed-deer-50-50.yaml", """
+        camera: shed
+        label: deer
+        box: {left: 0.45, top: 0.45, width: 0.1, height: 0.1}
+    """)
+    got = excludes.load_dir(str(tmp_path))
+    assert got["peach tree"]["rabbit"][0]["provisional"] is True
+    assert "provisional" not in got["shed"]["deer"][0]
+
+
 def test_a_retrain_leaves_a_provisional_exclusion_in_force_until_rechecked(tmp_path):
     """A new model set is not evidence the false positive is gone; replaying
     the saved frame is (recheck_excludes.py --apply)."""

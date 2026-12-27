@@ -47,12 +47,12 @@ import yaml
 
 from camera import set_model_input_sizes
 import camera as camera_mod
-from detect import bb_intersection_over_union
+from detect import bb_intersection_over_union, threshold_for
 from main import load_model
 
 
 def predictions_for(image, color_model, vehicle_model, label, labels_by_model):
-    """Run the model that owns `label`, using camera.py's own preprocessing.
+    """Run the model that owns `label`, or both for "*", as camera.py would.
 
     Three channels, unconditionally, because that is what camera.py:resize()
     does since the 2026-09-11 swap to one combined model. There used to be a
@@ -62,14 +62,19 @@ def predictions_for(image, color_model, vehicle_model, label, labels_by_model):
     on the first IR exclusion. If this ever stops matching resize(), the
     verdict is about a pipeline nobody is running.
     """
-    if label in labels_by_model["vehicle"]:
-        resized = cv2.cvtColor(
-            cv2.resize(image, camera_mod.VEHICLE_INPUT_SIZE), cv2.COLOR_BGR2RGB
-        )
-        return vehicle_model.predict_image(resized)
+    def run(model, size):
+        return model.predict_image(
+            cv2.cvtColor(cv2.resize(image, size), cv2.COLOR_BGR2RGB))
 
-    resized = cv2.resize(image, camera_mod.IPCAMS_INPUT_SIZE)
-    return color_model.predict_image(cv2.cvtColor(resized, cv2.COLOR_BGR2RGB))
+    # detect.py applies a "*" exclusion to the predictions of both models, so
+    # both have to be replayed. Asking only the ipcams model reported RETIRE for
+    # every tap-made package and vehicle exclusion: it cannot emit those classes.
+    preds = []
+    if label == "*" or label not in labels_by_model["vehicle"]:
+        preds += run(color_model, camera_mod.IPCAMS_INPUT_SIZE)
+    if label == "*" or label in labels_by_model["vehicle"]:
+        preds += run(vehicle_model, camera_mod.VEHICLE_INPUT_SIZE)
+    return preds
 
 
 def matches(preds, label, box, iou=0.5):
@@ -86,6 +91,19 @@ def matches(preds, label, box, iou=0.5):
     return [p for p in preds
             if (wildcard or p["tagName"] == label)
             and bb_intersection_over_union(box, p["boundingBox"]) > iou]
+
+
+def camera_thresholds(cfg, name):
+    """The `threshold-<class>` settings of the camera an exclusion belongs to.
+
+    They win over [thresholds]. Reading only the global numbers judged the
+    front entry's packages against 0.80 when that camera alerts at 0.60.
+    """
+    for section in cfg.sections():
+        if section.startswith("cam") and cfg[section].get("name") == name:
+            return {k[len("threshold-"):]: float(v)
+                    for k, v in cfg[section].items() if k.startswith("threshold-")}
+    return {}
 
 
 def running_models(cfg):
@@ -142,6 +160,9 @@ def main():
     ap.add_argument("--only", default=None, help="substring filter on the filename")
     ap.add_argument("--iou", type=float, default=0.5,
                     help="overlap at which a detection counts as the same false positive")
+    ap.add_argument("--margin", type=float, default=0.05,
+                    help="keep an exclusion scoring within this of its threshold; "
+                         "one saved frame at 0.69 against 0.70 is not a fix")
     ap.add_argument("--apply", action="store_true",
                     help="retire provisional exclusions the model no longer fires on, "
                          "and re-stamp the rest with the running models")
@@ -201,14 +222,19 @@ def main():
         preds = predictions_for(image, color_model, vehicle_model,
                                 label, labels_by_model)
         here = matches(preds, label, box, args.iou)
+        cam_thresholds = camera_thresholds(cfg, doc.get("camera"))
+
+        def bar(tag):
+            return threshold_for(tag, thresholds, None, default_threshold, cam_thresholds)
+
         # Each class carries its own threshold, so a wildcard has to be judged
         # per prediction rather than against one number.
         firing = [p for p in here
-                  if p["probability"] >= thresholds.get(p["tagName"], default_threshold)]
+                  if p["probability"] >= bar(p["tagName"]) - args.margin]
         hit = max(firing, key=lambda p: p["probability"], default=None)
         best = hit or max(here, key=lambda p: p["probability"], default=None)
         shown = best["tagName"] if (best and wildcard) else label
-        thr = thresholds.get(best["tagName"] if best else label, default_threshold)
+        thr = bar(best["tagName"] if best else label)
 
         act = args.apply and doc.get("provisional")
         if hit:
@@ -219,7 +245,7 @@ def main():
                 restamp(fn, models)
             needed += 1
         else:
-            print("%-34s %-9s %7.2f  RETIRE -- no longer detected above %.2f%s"
+            print("%-34s %-9s %7.2f  RETIRE -- below threshold %.2f%s"
                   % (stem, shown, best["probability"] if best else 0.0, thr,
                      " -- moved to %s" % os.path.basename(retire_pair(fn)) if act else ""))
             retire += 1

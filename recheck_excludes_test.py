@@ -5,7 +5,12 @@ exclusions -- including one whose own file records 96 hits over 3 days --
 because the matcher compared tagName against the literal "*".
 """
 
-from recheck_excludes import matches
+import configparser
+
+import numpy as np
+
+import camera
+from recheck_excludes import camera_thresholds, matches, predictions_for
 
 BOX = {"left": 0.10, "top": 0.10, "width": 0.10, "height": 0.10}
 
@@ -37,6 +42,44 @@ def test_a_wildcard_does_not_report_retire_when_the_model_still_fires():
     """The regression itself: tagName != "*" excluded every prediction, so
     `here` came back empty and the verdict was RETIRE at score 0.00."""
     assert matches([pred("cat", 0.81)], "*", BOX)
+
+
+class FakeModel:
+    def __init__(self, tag):
+        self.tag = tag
+
+    def predict_image(self, image):
+        return [pred(self.tag)]
+
+
+def replay(label, monkeypatch):
+    monkeypatch.setattr(camera, "IPCAMS_INPUT_SIZE", (32, 32), raising=False)
+    monkeypatch.setattr(camera, "VEHICLE_INPUT_SIZE", (32, 32), raising=False)
+    preds = predictions_for(
+        np.zeros((64, 64, 3), np.uint8), FakeModel("deer"), FakeModel("package"),
+        label, {"ipcams": {"deer"}, "vehicle": {"package", "vehicle"}})
+    return [p["tagName"] for p in preds]
+
+
+def test_a_wildcard_is_replayed_through_both_models(monkeypatch):
+    """A tapped package is labelled "*", and only the vehicle model can say
+    package. Replaying it through ipcams alone always reported RETIRE."""
+    assert replay("*", monkeypatch) == ["deer", "package"]
+
+
+def test_a_named_label_is_replayed_through_its_own_model(monkeypatch):
+    assert replay("deer", monkeypatch) == ["deer"]
+    assert replay("package", monkeypatch) == ["package"]
+
+
+def test_the_cameras_own_threshold_is_found_by_name():
+    """front entry alerts on packages at 0.60; judged against the global 0.80,
+    a spot still scoring 0.61 there was reported as fixed."""
+    cfg = configparser.ConfigParser()
+    cfg.read_string("[cam1]\nname=shed\n"
+                    "[cam2]\nname=front entry\nthreshold-package = 0.60\n")
+    assert camera_thresholds(cfg, "front entry") == {"package": 0.6}
+    assert camera_thresholds(cfg, "shed") == {}
 
 
 import datetime

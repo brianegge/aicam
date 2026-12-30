@@ -96,6 +96,18 @@ def on_publish(client: paho.Client, userdata: Any, mid: int) -> None:
     mlog.debug("on_publish({},{})".format(userdata, mid))
 
 
+def announce_offline(client, lwt):
+    """Mark aicam offline before a clean disconnect, which never fires the will.
+
+    The counts are retained, and "online" beside them would make the last ones
+    look live for as long as aicam stays down.
+    """
+    try:
+        client.publish(lwt, "offline", qos=0, retain=True).wait_for_publish(timeout=2)
+    except Exception:
+        log.warning("Could not publish %s offline before disconnecting", lwt)
+
+
 def publish_discovery(client: paho.Client) -> None:
     """Publish HA MQTT discovery configs and initial retained state.
 
@@ -200,7 +212,16 @@ def publish_discovery(client: paho.Client) -> None:
                 ),
                 retain=True,
             )
-            mqtt_publish(client, f"{cam.ha_name}/{item}/count", 0, retain=True)
+            # The count as it stands, not 0: this also runs on every reconnect,
+            # and detect() only publishes a count when it changes, so a 0 here
+            # was what Home Assistant read back after each of its restarts.
+            # Nothing at all before the first sweep has counted: on a restart
+            # this runs first, and a 0 then the real count is a rise from 0 --
+            # the false arrival the retained counts are there to prevent. The
+            # first sweep always publishes (cam.counts starts empty).
+            if item in cam.counts:
+                mqtt_publish(client, f"{cam.ha_name}/{item}/count",
+                             cam.counts[item], retain=True)
         # Publish flag buttons for Roboflow review
         if "roboflow" in config:
             for flag_type, flag_label, flag_icon in [
@@ -656,6 +677,7 @@ async def main(options: argparse.Namespace) -> None:
         del cam
     # graceful shutdown
     log.info("Graceful shutdown initiated")
+    announce_offline(mqtt_client, lwt)
     mqtt_client.disconnect()  # disconnect gracefully
     mqtt_client.loop_stop()  # stops network loop
     # Models are cleaned up automatically at exit via atexit handler

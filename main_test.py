@@ -122,3 +122,50 @@ def test_model_labels_maps_each_model_to_its_classes():
                       "vehicle-model": {"onnx": "/m/pv.onnx"}})
     assert main.model_labels(config, ["dog", "person"], ["package", "vehicle"]) == {
         "ipcams.onnx": {"dog", "person"}, "pv.onnx": {"package", "vehicle"}}
+
+
+def test_discovery_publishes_the_count_as_it_stands():
+    """It runs on every reconnect; a 0 here is what Home Assistant then read
+    back after each of its own restarts, with the car still parked outside."""
+    from configparser import ConfigParser
+    from types import SimpleNamespace
+    published = {}
+    cam = SimpleNamespace(name="garage-l", ha_name="garage-l", mqtt=["vehicle", "person"],
+                          counts={"vehicle": 1})
+    client = mock.Mock()
+    client.publish.side_effect = lambda topic, payload, **kw: published.update({topic: payload})
+    client._aicam_discovery_ctx = {"cams": [cam], "dev": {}, "lwt": "aicam/status",
+                                   "mqtt_icons": {}, "version": "test",
+                                   "config": ConfigParser()}
+    main.publish_discovery(client)
+    assert published["garage-l/vehicle/count"] == 1
+    # Not counted yet: nothing, rather than a 0 the first sweep would then
+    # raise -- on a restart that read as every parked car arriving again.
+    assert "garage-l/person/count" not in published
+
+
+def test_discovery_publishes_no_count_before_the_first_sweep():
+    from configparser import ConfigParser
+    from types import SimpleNamespace
+    cam = SimpleNamespace(name="garage-l", ha_name="garage-l", mqtt=["vehicle"], counts={})
+    client = mock.Mock()
+    client._aicam_discovery_ctx = {"cams": [cam], "dev": {}, "lwt": "aicam/status",
+                                   "mqtt_icons": {}, "version": "test",
+                                   "config": ConfigParser()}
+    main.publish_discovery(client)
+    topics = [c.args[0] for c in client.publish.call_args_list]
+    assert "garage-l/vehicle/count" not in topics
+    assert any(t.endswith("/config") for t in topics)  # discovery itself still goes
+
+
+def test_shutdown_marks_aicam_offline_and_waits_for_it():
+    client = mock.Mock()
+    main.announce_offline(client, "aicam/status")
+    client.publish.assert_called_once_with("aicam/status", "offline", qos=0, retain=True)
+    client.publish.return_value.wait_for_publish.assert_called_once_with(timeout=2)
+
+
+def test_shutdown_carries_on_when_the_offline_publish_fails():
+    client = mock.Mock()
+    client.publish.side_effect = RuntimeError("not connected")
+    main.announce_offline(client, "aicam/status")  # does not raise

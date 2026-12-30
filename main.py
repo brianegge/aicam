@@ -200,7 +200,11 @@ def publish_discovery(client: paho.Client) -> None:
                 ),
                 retain=True,
             )
-            mqtt_publish(client, f"{cam.ha_name}/{item}/count", 0, retain=True)
+            # The count as it stands, not 0: this also runs on every reconnect,
+            # and detect() only publishes a count when it changes, so a 0 here
+            # was what Home Assistant read back after each of its restarts.
+            mqtt_publish(client, f"{cam.ha_name}/{item}/count",
+                         cam.counts.get(item, 0), retain=True)
         # Publish flag buttons for Roboflow review
         if "roboflow" in config:
             for flag_type, flag_label, flag_icon in [

@@ -3,7 +3,7 @@ and for how long a track survives once the detector stops seeing it."""
 
 import configparser
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -640,3 +640,76 @@ def test_a_strong_detection_resets_the_hold_clock():
     assert (datetime.now() - track["last_strong"]).total_seconds() < 5
     tracked, _ = track_predictions([_held()], prev, [])
     assert len(tracked) == 1
+
+
+# --- parked vehicles the detector loses -----------------------------------
+
+SPOT = {"left": 0.80, "top": 0.16, "width": 0.10, "height": 0.18}
+ELSEWHERE = {"left": 0.30, "top": 0.40, "width": 0.20, "height": 0.25}
+
+
+def _car(box=SPOT, last_seen_min=0.0, started_min=300.0, age=200, static=True,
+         tag="vehicle"):
+    now = datetime.now()
+    return {"tagName": tag, "boundingBox": dict(box), "age": age, "static": static,
+            "start_time": now - timedelta(minutes=started_min),
+            "last_time": now - timedelta(minutes=last_seen_min)}
+
+
+def test_a_parked_car_the_detector_lost_still_counts():
+    """2026-12-30: the snow-covered car by the shed, lost for 100 minutes."""
+    car = _car(last_seen_min=100)
+    detect.mark_moved_off([car])
+    assert detect.parked_unseen([car], set()) == [car]
+    assert detect.track_expiry_minutes(car, 10, dark=True) > 100
+
+
+def test_daylight_keeps_the_usual_expiry():
+    car = _car(last_seen_min=10)
+    assert detect.track_expiry_minutes(car, 10, dark=False) == detect.expiry_minutes(car, 10)
+
+
+def test_a_parked_car_on_screen_is_not_counted_twice():
+    car = _car()
+    assert detect.parked_unseen([car], {id(car)}) == []
+
+
+def test_a_second_box_on_the_same_car_is_not_a_second_car():
+    car = _car(last_seen_min=5)
+    double = _car(box=dict(SPOT, height=0.10), started_min=0.1, age=0)
+    detect.mark_moved_off([car, double])
+    assert "moved_off" not in car
+    assert detect.parked_unseen([car, double], {id(double)}) == []
+
+
+@pytest.mark.parametrize("car", [
+    _car(age=3), _car(static=False), _car(tag="person")])
+def test_only_established_still_vehicles_are_held(car):
+    assert detect.parked_unseen([car], set()) == []
+
+
+def test_a_car_that_drives_off_stops_counting_and_stays_gone():
+    car = _car(last_seen_min=0.5)
+    leaving = _car(box=ELSEWHERE, last_seen_min=0, started_min=0.3, age=0)
+    detect.mark_moved_off([car, leaving])
+    assert detect.parked_unseen([car, leaving], {id(leaving)}) == []
+    # The leaving track expires first; the parked one must not come back.
+    detect.mark_moved_off([car])
+    assert detect.parked_unseen([car], set()) == []
+    assert detect.track_expiry_minutes(car, 10, dark=True) <= 60
+
+
+def test_a_later_arrival_does_not_evict_the_parked_car():
+    car = _car(last_seen_min=30)
+    visitor = _car(box=ELSEWHERE, started_min=0.1, age=0)
+    detect.mark_moved_off([car, visitor])
+    assert detect.parked_unseen([car, visitor], {id(visitor)}) == [car]
+
+
+def test_seeing_the_car_in_its_spot_again_clears_moved_off():
+    car = _car(last_seen_min=5)
+    car["moved_off"] = True
+    again = {"tagName": "vehicle", "boundingBox": dict(SPOT), "probability": 0.9}
+    pairs, _ = detect.track_predictions([again], {"vehicle": [car]}, [])
+    assert pairs[0][1] is car
+    assert "moved_off" not in car

@@ -122,3 +122,21 @@ def test_model_labels_maps_each_model_to_its_classes():
                       "vehicle-model": {"onnx": "/m/pv.onnx"}})
     assert main.model_labels(config, ["dog", "person"], ["package", "vehicle"]) == {
         "ipcams.onnx": {"dog", "person"}, "pv.onnx": {"package", "vehicle"}}
+
+
+def test_discovery_publishes_the_count_as_it_stands():
+    """It runs on every reconnect; a 0 here is what Home Assistant then read
+    back after each of its own restarts, with the car still parked outside."""
+    from configparser import ConfigParser
+    from types import SimpleNamespace
+    published = {}
+    cam = SimpleNamespace(name="garage-l", ha_name="garage-l", mqtt=["vehicle", "person"],
+                          counts={"vehicle": 1})
+    client = mock.Mock()
+    client.publish.side_effect = lambda topic, payload, **kw: published.update({topic: payload})
+    client._aicam_discovery_ctx = {"cams": [cam], "dev": {}, "lwt": "aicam/status",
+                                   "mqtt_icons": {}, "version": "test",
+                                   "config": ConfigParser()}
+    main.publish_discovery(client)
+    assert published["garage-l/vehicle/count"] == 1
+    assert published["garage-l/person/count"] == 0

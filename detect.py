@@ -110,6 +110,19 @@ STATIC_IOU = 0.6
 # tracks get the benefit of the doubt, and the ones most likely to be
 # genuinely departing are unaffected.
 STATIC_EXPIRY_MULTIPLIER = 4
+# A parked car the detector loses is still a parked car. On the night of
+# 2026-12-29 the car by the shed, under snow, was lost for 6 to 100 minutes at
+# a time; the vehicle count Home Assistant reads fell to 0 and rose again nine
+# times, and each rise lit the outside lights for an arrival that was not one.
+# So a vehicle seen this many times without moving (5 min at a 10 s interval)
+# stays in the count until its track expires or it is seen to move off, and in
+# the dark its track lasts the night rather than the usual hour.
+PARKED_AGE = 30
+PARKED_DARK_MINUTES = 12 * 60
+# How soon after a parked car was last seen a new track has to begin to be that
+# car driving away, and how much two boxes overlap when they are on one car.
+MOVED_OFF_SECONDS = 60
+SAME_SPOT_IOU = 0.3
 # Matched to the detector's conf floor, so a weak frame on an object we are
 # already holding actually reaches this check instead of being discarded twice.
 HOLD_PROBABILITY = 0.15
@@ -337,6 +350,68 @@ def expiry_minutes(tracked, interval):
     return min(minutes, 60)
 
 
+def is_parked(tracked):
+    """A vehicle seen in one place often enough to be called parked."""
+    return (tracked["tagName"] == "vehicle"
+            and bool(tracked.get("static"))
+            and tracked["age"] >= PARKED_AGE)
+
+
+def mark_moved_off(tracks):
+    """Flag parked vehicles that look to have driven away.
+
+    A car driving off leaves its box, so its next sighting starts a track of
+    its own, elsewhere, moments after the parked one was last seen. A car the
+    detector merely lost leaves nothing. A new track in the same spot is a
+    second box on the same car, and one that begins much later is some other
+    vehicle, or noise; neither says anything about this one.
+
+    Kept on the track, because the new track expires long before this one and
+    the evidence would go with it. track_predictions() clears it if the car is
+    seen in its spot again.
+    """
+    for t in tracks:
+        if not is_parked(t):
+            continue
+        for o in tracks:
+            if o is t:
+                continue
+            lag = (o["start_time"] - t["last_time"]).total_seconds()
+            if 0 < lag <= MOVED_OFF_SECONDS and bb_intersection_over_union(
+                    t["boundingBox"], o["boundingBox"]) <= SAME_SPOT_IOU:
+                t["moved_off"] = True
+
+
+def track_expiry_minutes(tracked, interval, dark):
+    """expiry_minutes(), but a parked car lost in the dark is kept for the night.
+
+    Only in the dark, because that is where the detector goes blind to it, and
+    only until something suggests the car moved.
+    """
+    if dark and is_parked(tracked) and not tracked.get("moved_off"):
+        return PARKED_DARK_MINUTES
+    return expiry_minutes(tracked, interval)
+
+
+def parked_unseen(tracks, seen_ids):
+    """Parked vehicles missing from this frame that are still taken to be there.
+
+    `seen_ids` are the id()s of the tracks this frame matched or started. A
+    track overlapping one of those is the same car under a second track, and
+    counting it would make one car two.
+    """
+    seen = [t for t in tracks if id(t) in seen_ids]
+    held = []
+    for t in tracks:
+        if id(t) in seen_ids or not is_parked(t) or t.get("moved_off"):
+            continue
+        if any(bb_intersection_over_union(t["boundingBox"], o["boundingBox"]) > SAME_SPOT_IOU
+               for o in seen + held):
+            continue
+        held.append(t)
+    return held
+
+
 def where(cam, seen):
     """ "raccoon 77%" -> "raccoon 77% near peach tree", in each camera's words."""
     if cam.name in ["driveway", "garage"]:
@@ -457,6 +532,7 @@ def track_predictions(valid_predictions, prev_predictions, new_predictions):
                     if len(gaps) < MAX_RECORDED_GAPS:
                         gaps.append(round(gap))
                 prev["last_time"] = now
+                prev.pop("moved_off", None)
                 prev["age"] = prev["age"] + 1
                 for t in ["age", "ignore", "priority", "priority_type", "static"] + list(
                     ALPR_STATE_KEYS
@@ -681,11 +757,13 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
     # already gone by this point, so noise cannot arm its own bar.
     for tag_name in set(p["tagName"] for p in valid_predictions):
         cam.recent_objects[tag_name] = hold_now
+    mark_moved_off(cam.prev_predictions.get("vehicle", []))
     expired = []
     for prev_tag, prev_class in cam.prev_predictions.items():
         for x in prev_class:
             if x["last_time"] < datetime.now() - timedelta(
-                minutes=expiry_minutes(x, cam.interval)
+                minutes=track_expiry_minutes(
+                    x, cam.interval, dark_thresholds is not None)
             ):
                 expired.append(x)
         prev_class[:] = [x for x in prev_class if x not in expired]
@@ -740,7 +818,7 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
             100.0
             * e["age"]
             / max(1.0, (e["last_time"] - e["start_time"]).total_seconds() / cam.interval),
-            expiry_minutes(e, cam.interval),
+            track_expiry_minutes(e, cam.interval, dark_thresholds is not None),
             # How stale the departure announcement is: the object was last seen
             # this long before we said it had gone.
             (datetime.now() - e["last_time"]).total_seconds(),
@@ -802,6 +880,8 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
         ha.deer_alert(cam.name)
     # mosquitto_pub -h mqtt.home -t "homeassistant/sensor/deck-dog/config" -r -m '{"name": "deck dog count", "state_topic": "deck/dog/count", "state_class": "measurement", "uniq_id": "deck-dog", "availability_topic": "aicam/status"}'
     show_count = 0
+    seen_ids = set(id(prev) for _, prev in tracked_pairs)
+    seen_ids.update(id(p) for p in new_predictions)
     for o in cam.mqtt:
         count = len(
             list(
@@ -812,10 +892,13 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
                 )
             )
         )
+        # What is on screen now, so held cars below do not pin the camera view.
         show_count += count
+        if o == "vehicle":
+            count += len(parked_unseen(cam.prev_predictions.get(o, []), seen_ids))
         if cam.counts.get(o, -1) != count:
             logger.info(f"Publishing count {cam.ha_name}/{o}/count={count}")
-            cam.publish(f"{cam.ha_name}/{o}/count", count, retain=False)
+            cam.publish(f"{cam.ha_name}/{o}/count", count, retain=True)
             cam.counts[o] = count
     if show_count != cam.last_show_count:
         cam.publish(f"{cam.ha_name}/show", show_count > 0, retain=False)

@@ -713,3 +713,80 @@ def test_seeing_the_car_in_its_spot_again_clears_moved_off():
     pairs, _ = detect.track_predictions([again], {"vehicle": [car]}, [])
     assert pairs[0][1] is car
     assert "moved_off" not in car
+
+
+# --- one box per track per frame -------------------------------------------
+# garage-r, overnight: the detector put a tight box and a wide one on the same
+# car at the top edge of the frame. They overlap too little for NMS to merge
+# them, both matched the car's track, and the camera counted two cars.
+
+GARAGE_R_TIGHT = (0.23, 0.001, 0.099, 0.125)
+GARAGE_R_WIDE = (0.23, 0.001, 0.18, 0.125)
+
+
+def _held_pred(prob, box):
+    p = _pred("vehicle", prob, box)
+    p["hold_only"] = True
+    return p
+
+
+def test_a_second_box_on_a_tracked_car_is_dropped_not_counted():
+    car = _tracked(box=GARAGE_R_TIGHT, age=495)
+    prev = {"vehicle": [car]}
+    tight = _pred("vehicle", 0.50, GARAGE_R_TIGHT)
+    wide = _held_pred(0.22, GARAGE_R_WIDE)
+    new = []
+    tracked, dropped = track_predictions([wide, tight], prev, new)  # weaker first
+    assert tracked == [(tight, car)]
+    assert dropped == [wide]
+    assert car["age"] == 496  # aged once, not twice
+    assert new == [] and prev["vehicle"] == [car]
+
+
+def test_a_second_box_over_threshold_does_not_start_a_track_either():
+    car = _tracked(box=GARAGE_R_TIGHT)
+    prev = {"vehicle": [car]}
+    tight = _pred("vehicle", 0.80, GARAGE_R_TIGHT)
+    wide = _pred("vehicle", 0.75, GARAGE_R_WIDE)
+    new = []
+    tracked, dropped = track_predictions([tight, wide], prev, new)
+    assert tracked == [(tight, car)]
+    assert dropped == [wide]
+    assert new == []
+
+
+def test_two_boxes_on_a_new_car_start_one_track():
+    prev = {}
+    tight = _pred("vehicle", 0.80, GARAGE_R_TIGHT)
+    wide = _pred("vehicle", 0.75, GARAGE_R_WIDE)
+    new = []
+    tracked, dropped = track_predictions([wide, tight], prev, new)
+    assert new == [tight]
+    assert dropped == [wide]
+    assert prev["vehicle"] == [tight]
+
+
+def test_two_parked_cars_each_keep_their_own_track():
+    a = _tracked(box=(0.1, 0.5, 0.2, 0.2), age=40)
+    b = _tracked(box=(0.6, 0.5, 0.2, 0.2), age=40)
+    prev = {"vehicle": [a, b]}
+    pa = _pred("vehicle", 0.6, (0.1, 0.5, 0.2, 0.2))
+    pb = _pred("vehicle", 0.9, (0.6, 0.5, 0.2, 0.2))
+    tracked, dropped = track_predictions([pa, pb], prev, [])
+    assert sorted(id(t) for _, t in tracked) == sorted([id(a), id(b)])
+    assert dropped == []
+    assert a["age"] == 41 and b["age"] == 41
+
+
+def test_a_box_takes_the_unclaimed_track_it_also_overlaps():
+    # Two tracks close together; the strong box takes the one it overlaps
+    # most, and the weaker box still has the other.
+    left = _tracked(box=(0.30, 0.5, 0.20, 0.2))
+    right = _tracked(box=(0.34, 0.5, 0.20, 0.2))
+    prev = {"vehicle": [left, right]}
+    strong = _pred("vehicle", 0.9, (0.34, 0.5, 0.20, 0.2))
+    weak = _pred("vehicle", 0.6, (0.31, 0.5, 0.20, 0.2))
+    tracked, dropped = track_predictions([weak, strong], prev, [])
+    assert (strong, right) in tracked
+    assert (weak, left) in tracked
+    assert dropped == []

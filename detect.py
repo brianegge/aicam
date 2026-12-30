@@ -489,18 +489,33 @@ def announce_held(cam, track, config, ha, model_name):
 def track_predictions(valid_predictions, prev_predictions, new_predictions):
     """Match this frame's predictions to the tracks carried from earlier ones.
 
-    Returns (tracked_pairs, unmatched_holds). A matched prediction inherits the
+    Returns (tracked_pairs, dropped). A matched prediction inherits the
     track's age and state; an unmatched one starts a new track and is appended
-    to `new_predictions` -- unless it is `hold_only`, in which case it is
-    under-threshold noise that matched nothing and is returned for the caller
-    to discard.
+    to `new_predictions`. Two kinds are returned in `dropped` for the caller to
+    discard: a `hold_only` prediction that matched nothing (under-threshold
+    noise), and a second box on an object whose track this frame already gave
+    to a stronger box.
+
+    Each track takes at most one box per frame, strongest box first, and each
+    box the unclaimed track it overlaps most. Without that, the detector's
+    tight and wide boxes on one car (they overlap too little for NMS to merge)
+    both matched the car's track and were counted as two cars, and the track
+    aged twice a sweep. A box whose only matches are claimed is not a new
+    object either -- it overlaps a tracked one by more than half -- so it does
+    not start a track.
     """
     tracked_pairs = []
-    unmatched_holds = []
-    for p in valid_predictions:
+    dropped = []
+    claimed = set()
+    order = sorted(valid_predictions,
+                   key=lambda q: q.get("probability") or 0, reverse=True)
+    for p in order:
         this_box = p["boundingBox"]
         this_name = p["tagName"]
         prev_class = prev_predictions.setdefault(this_name, [])
+        best = None
+        best_iou = 0.5
+        duplicate = False
         for prev in prev_class:
             iou = bb_intersection_over_union(prev["boundingBox"], this_box)
             logger.debug(f"iou {this_name} = prev_box & this_box = {iou}")
@@ -509,40 +524,51 @@ def track_predictions(valid_predictions, prev_predictions, new_predictions):
             ).total_seconds() > HOLD_ONLY_SECONDS:
                 # Held up by noise alone for too long; let it expire.
                 continue
-            if iou > 0.5:
-                if not p.get("hold_only"):
-                    prev["last_strong"] = datetime.now()
-                p["iou"] = iou
-                # Against where the track *began*: comparing with the previous
-                # frame would let an object drift across the whole scene while
-                # every single step looked stationary.
-                if bb_intersection_over_union(
-                    prev.get("anchor_box", this_box), this_box
-                ) <= STATIC_IOU:
-                    prev["static"] = False
-                prev["boundingBox"] = this_box  # move the box to current
-                now = datetime.now()
-                # Record the gap this track just survived, before last_time is
-                # moved. See GAP_NOTABLE_SECONDS -- measurement for the expiry
-                # rule, read by nothing.
-                gap = (now - prev["last_time"]).total_seconds()
-                if gap >= GAP_NOTABLE_SECONDS:
-                    prev["max_gap"] = max(prev.get("max_gap", 0.0), gap)
-                    gaps = prev.setdefault("gaps", [])
-                    if len(gaps) < MAX_RECORDED_GAPS:
-                        gaps.append(round(gap))
-                prev["last_time"] = now
-                prev.pop("moved_off", None)
-                prev["age"] = prev["age"] + 1
-                for t in ["age", "ignore", "priority", "priority_type", "static"] + list(
-                    ALPR_STATE_KEYS
-                ):
-                    if t in prev:
-                        p[t] = prev[t]
-                tracked_pairs.append((p, prev))
-        if "iou" not in p:
+            if iou > 0.5 and id(prev) in claimed:
+                duplicate = True
+                continue
+            if iou > best_iou:
+                best, best_iou = prev, iou
+        if best is None and duplicate:
+            logger.debug("dropping a second %s box on a tracked object", this_name)
+            dropped.append(p)
+            continue
+        if best is not None:
+            prev, iou = best, best_iou
+            claimed.add(id(prev))
+            if not p.get("hold_only"):
+                prev["last_strong"] = datetime.now()
+            p["iou"] = iou
+            # Against where the track *began*: comparing with the previous
+            # frame would let an object drift across the whole scene while
+            # every single step looked stationary.
+            if bb_intersection_over_union(
+                prev.get("anchor_box", this_box), this_box
+            ) <= STATIC_IOU:
+                prev["static"] = False
+            prev["boundingBox"] = this_box  # move the box to current
+            now = datetime.now()
+            # Record the gap this track just survived, before last_time is
+            # moved. See GAP_NOTABLE_SECONDS -- measurement for the expiry
+            # rule, read by nothing.
+            gap = (now - prev["last_time"]).total_seconds()
+            if gap >= GAP_NOTABLE_SECONDS:
+                prev["max_gap"] = max(prev.get("max_gap", 0.0), gap)
+                gaps = prev.setdefault("gaps", [])
+                if len(gaps) < MAX_RECORDED_GAPS:
+                    gaps.append(round(gap))
+            prev["last_time"] = now
+            prev.pop("moved_off", None)
+            prev["age"] = prev["age"] + 1
+            for t in ["age", "ignore", "priority", "priority_type", "static"] + list(
+                ALPR_STATE_KEYS
+            ):
+                if t in prev:
+                    p[t] = prev[t]
+            tracked_pairs.append((p, prev))
+        else:
             if p.get("hold_only"):
-                unmatched_holds.append(p)
+                dropped.append(p)
                 continue
             p["start_time"] = datetime.now()
             p["last_time"] = datetime.now()
@@ -553,8 +579,9 @@ def track_predictions(valid_predictions, prev_predictions, new_predictions):
             p["anchor_box"] = dict(this_box)
             p["static"] = True
             prev_class.append(p)
+            claimed.add(id(p))
             new_predictions.append(p)
-    return tracked_pairs, unmatched_holds
+    return tracked_pairs, dropped
 
 
 def detect(cam, color_model, grey_model, vehicle_model, config, ha):
@@ -740,11 +767,11 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
     new_predictions = []
     # (current frame prediction, tracked prediction) for everything matched to
     # an existing track, so state notify() sets can be written back afterwards.
-    tracked_pairs, unmatched_holds = track_predictions(
+    tracked_pairs, dropped_predictions = track_predictions(
         valid_predictions, cam.prev_predictions, new_predictions
     )
-    if unmatched_holds:
-        dropped = set(id(p) for p in unmatched_holds)
+    if dropped_predictions:
+        dropped = set(id(p) for p in dropped_predictions)
         predictions = [p for p in predictions if id(p) not in dropped]
         valid_predictions = [p for p in valid_predictions if id(p) not in dropped]
     # Refresh the hold, now that we know which detections matched a track.
@@ -754,7 +781,8 @@ def detect(cam, color_model, grey_model, vehicle_model, config, ha):
     # straight sweeps, and refreshing only from above-threshold detections
     # capped the hold at OBJECT_HOLD_SECONDS, dropped the car, expired its
     # track and made the next good frame a fresh arrival. Unmatched holds are
-    # already gone by this point, so noise cannot arm its own bar.
+    # already gone by this point, so noise cannot arm its own bar, and nor can
+    # a second box on an object already tracked.
     for tag_name in set(p["tagName"] for p in valid_predictions):
         cam.recent_objects[tag_name] = hold_now
     mark_moved_off(cam.prev_predictions.get("vehicle", []))

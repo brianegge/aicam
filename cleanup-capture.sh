@@ -17,9 +17,24 @@ FULL_PCT="${AICAM_FULL_PCT:-92}"
 
 [ -d "$DIR" ] || exit 0
 
-# Age-based pass: drop whole day directories older than KEEP_DAYS.
+# Age-based pass: drop whole day directories older than KEEP_DAYS. Once
+# aicam-archive has run, .archived/ exists and a day is only dropped if its
+# marker says it was copied, and not changed since. If archiving stalls, days
+# pile up here until the safety valve below takes over.
+ARCHIVED="${DIR}/.archived"
 find "$DIR" -mindepth 1 -maxdepth 1 -type d -name '2[0-9][0-9][0-9][0-1][0-9][0-3][0-9]' \
-    -mtime "+${KEEP_DAYS}" -print -exec rm -rf {} +
+    -mtime "+${KEEP_DAYS}" -print | while IFS= read -r day; do
+    marker="${ARCHIVED}/$(basename "$day")"
+    if [ -d "$ARCHIVED" ]; then
+        if [ ! -e "$marker" ] || [ "$day" -nt "$marker" ]; then
+            echo "$(date): keeping ${day}, not archived"
+            continue
+        fi
+    fi
+    echo "$day"
+    rm -rf "$day"
+    rm -f "$marker"
+done
 
 # review/ is flat, not named by day, and its own mtime is bumped every time a
 # verdict frame lands in it, so the pass above never reaps it. Age its contents

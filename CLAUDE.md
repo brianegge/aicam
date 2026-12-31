@@ -132,6 +132,8 @@ Consequences baked into the config:
 - `com.brianegge.aicam-review` (launchd) — Roboflow review upload server
   (`roboflow_upload.py --port 5050`)
 - `com.brianegge.aicam-cleanup` (launchd) — hourly capture trim
+- `com.brianegge.aicam-archive` (launchd) — copies completed capture days to
+  the external drive every 6 hours
 
 The review server **must run on the same host as aicam**: the "Flag for Review"
 link in a Pushover alert resolves to a file under `save-path/review/`, which
@@ -388,6 +390,26 @@ State is one `<id>.json` + `<id>.jpg` per candidate in `<save-path>/remini/`
 ones are deleted after `keep-rejected-days` (30); confirmed, trained and sent
 ones are kept -- they are the photos of her. ubuntu24's own copy of every
 downloaded photo is trimmed after 30 days unless it was a candidate.
+
+## Capture archive (`archive/aicam-archive.swift`)
+
+Live captures stay on the internal disk, so aicam does not depend on the USB
+drive. Completed day directories are copied to
+`/Volumes/clawdata/aicam-capture/` and read back; a verified day gets a marker
+in `capture/.archived/`, and `cleanup-capture.sh` then only ages out marked
+days. `review/`, `remini/` and the rest are not archived. `clawdata` shares a
+physical disk with Time Machine, so it is not a backup.
+
+macOS refuses launchd jobs access to external drives (`Operation not
+permitted`) without Full Disk Access. After `archive/install.sh`, add
+`/Users/claw/aicam-bin/aicam-archive` in System Settings > Privacy & Security >
+Full Disk Access. Every rebuild needs it removed and added again. A run over ssh
+does not test this: ssh sessions have their own access.
+
+```bash
+ssh openclaw.home "launchctl kickstart -k gui/\$(id -u)/com.brianegge.aicam-archive"
+ssh openclaw.home "tail -n 20 ~/aicam-data/archive.log"
+```
 
 ## MegaDetector vouching (`mdconfirm.py`, `md_server.py`)
 

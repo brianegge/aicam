@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Copies completed capture days to the external drive. Built and installed by
+  archive/install.sh; needs Full Disk Access, see CLAUDE.md.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.brianegge.aicam-archive</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/claw/aicam-bin/aicam-archive</string>
+    </array>
+
+    <key>StartInterval</key>
+    <integer>21600</integer>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/claw/aicam-data/archive.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/claw/aicam-data/archive.log</string>
+
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>Nice</key>
+    <integer>10</integer>
+</dict>
+</plist>
